@@ -3,6 +3,16 @@ import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 import os
+import random
+from pydantic import BaseModel
+
+class QuizQuestion(BaseModel):
+    question: str
+    options: list[str]
+    correct_index: int  # position of the right option, starting at 0
+
+class Quiz(BaseModel):
+    questions: list[QuizQuestion]
 
 key = os.environ.get("GEMINI_API_KEY") or st.secrets["GEMINI_API_KEY"]
 client = genai.Client(api_key=key)
@@ -49,8 +59,45 @@ def answer(question, history, chunks, chunk_numbers):
     response = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
     return response.text
 
+def make_quiz(chunks):
+    picked = random.sample(chunks, min(3, len(chunks)))  # a few chunks, so each quiz differs
+    prompt = (
+        "Write 3 multiple-choice questions with 4 options each, using only these notes. "
+        "correct_index is the position of the right option, starting at 0.\n\n"
+        + "\n\n".join(picked)
+    )
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+        config={"response_mime_type": "application/json", "response_schema": Quiz},
+    )
+    return Quiz.model_validate_json(response.text)
+
 st.title("Study Buddy")
 chunks, chunk_numbers = load_notes()
+with st.sidebar:
+    st.header("Quiz me")
+    if st.button("New quiz"):
+        with st.spinner("Writing questions..."):
+            st.session_state.quiz = make_quiz(chunks)
+            st.session_state.quiz_id = st.session_state.get("quiz_id", 0) + 1
+
+    if "quiz" in st.session_state:
+        questions = st.session_state.quiz.questions
+        picks = []
+        for n, q in enumerate(questions):
+            key = f"quiz{st.session_state.quiz_id}_q{n}"  # fresh answers for each new quiz
+            picks.append(st.radio(q.question, q.options, index=None, key=key))
+
+        if st.button("Check answers"):
+            score = 0
+            for q, pick in zip(questions, picks):
+                right = q.options[q.correct_index]
+                if pick == right:
+                    score += 1
+                else:
+                    st.write(f"✗ {q.question} The answer is: {right}")
+            st.success(f"You got {score} out of {len(questions)}.")
 st.caption(f"Loaded {len(chunks)} chunks from your notes.")
 
 if "messages" not in st.session_state:
